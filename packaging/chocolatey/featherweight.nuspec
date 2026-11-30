@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>featherweight</id>
+    <version>4.1.0</version>
+    <title>Featherweight</title>
+    <authors>Roy Clerx</authors>
+    <owners>dreamtheater484</owners>
+    <projectUrl>https://github.com/dreamtheater484/featherweight</projectUrl>
+    <licenseUrl>https://github.com/dreamtheater484/featherweight/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/dreamtheater484/featherweight</projectSourceUrl>
+    <bugTrackerUrl>https://github.com/dreamtheater484/featherweight/issues</bugTrackerUrl>
+    <releaseNotes>https://github.com/dreamtheater484/featherweight/releases/tag/v4.1.0</releaseNotes>
+    <tags>pdf office documents spreadsheets presentations foss</tags>
+    <summary>A light, fast office suite for Windows: PDFs, documents, spreadsheets and presentations. No account, no subscription, no telemetry.</summary>
+    <description>A light, fast office suite for Windows: PDFs, documents, spreadsheets and presentations. No account, no subscription, no telemetry. The only network access is the update check, which can be turned off.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

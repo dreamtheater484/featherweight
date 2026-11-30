@@ -1,0 +1,42 @@
+{
+    "version":  "4.1.0",
+    "description":  "A light, fast office suite for Windows: PDFs, documents, spreadsheets and presentations. No account, no subscription, no telemetry.",
+    "homepage":  "https://github.com/dreamtheater484/featherweight",
+    "license":  "MIT",
+    "architecture":  {
+                         "64bit":  {
+                                       "url":  "https://github.com/dreamtheater484/featherweight/releases/download/v4.1.0/Featherweight-4.1.0-Portable.zip",
+                                       "hash":  "4e814ec5abe4aebef7dab4e3f7267b8cc680b2612162de13ebaaa3469a7dac69"
+                                   },
+                         "arm64":  {
+                                       "url":  "https://github.com/dreamtheater484/featherweight/releases/download/v4.1.0/Featherweight-4.1.0-Portable-arm64.zip",
+                                       "hash":  "2a614c6f0073991c47da7eb7ba3c9f284ce618e2b0376248b9248419d976eaf0"
+                                   }
+                     },
+    "pre_install":  [
+                        "if (!(Test-Path \"$persist_dir\\Featherweight.ini\")) { Set-Content \"$dir\\Featherweight.ini\" \"[General]`r`nUpdateAutomatically=false\" -Encoding Ascii }"
+                    ],
+    "bin":  "Featherweight.exe",
+    "shortcuts":  [
+                      [
+                          "Featherweight.exe",
+                          "Featherweight"
+                      ]
+                  ],
+    "persist":  [
+                    "Featherweight.ini",
+                    "Backups",
+                    "Recovery"
+                ],
+    "checkver":  "github",
+    "autoupdate":  {
+                       "architecture":  {
+                                            "64bit":  {
+                                                          "url":  "https://github.com/dreamtheater484/featherweight/releases/download/v$version/Featherweight-$version-Portable.zip"
+                                                      },
+                                            "arm64":  {
+                                                          "url":  "https://github.com/dreamtheater484/featherweight/releases/download/v$version/Featherweight-$version-Portable-arm64.zip"
+                                                      }
+                                        }
+                   }
+}

@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: dreamtheater484.Featherweight
+PackageVersion: 4.1.0
+Platform:
+- Windows.Desktop
+MinimumOSVersion: 10.0.18362.0
+InstallerType: inno
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+FileExtensions:
+- pdf
+- docx
+- doc
+- odt
+- rtf
+- xlsx
+- xls
+- ods
+- csv
+- pptx
+- ppt
+- odp
+ProductCode: Featherweight_is1
+ReleaseDate: 2026-11-30
+AppsAndFeaturesEntries:
+- DisplayName: Featherweight
+  Publisher: Featherweight
+  ProductCode: Featherweight_is1
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/dreamtheater484/featherweight/releases/download/v4.1.0/Featherweight-4.1.0-Setup.exe
+  InstallerSha256: 2CB1C48941E3CF37CFEC59FB0B85EE60C0F8822617FDB42C581DD51628B72EA5
+- Architecture: arm64
+  InstallerUrl: https://github.com/dreamtheater484/featherweight/releases/download/v4.1.0/Featherweight-4.1.0-Setup-arm64.exe
+  InstallerSha256: 40A0B62216D9E1390096803CE9035EB52CF0C6402BFF21C8307D7F2417455AB5
+
+ManifestType: installer
+ManifestVersion: 1.12.0

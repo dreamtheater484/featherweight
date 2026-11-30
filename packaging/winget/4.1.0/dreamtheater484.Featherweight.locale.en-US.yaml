@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
+PackageIdentifier: dreamtheater484.Featherweight
+PackageVersion: 4.1.0
+PackageLocale: en-US
+Publisher: Featherweight
+PublisherUrl: https://github.com/dreamtheater484
+PublisherSupportUrl: https://github.com/dreamtheater484/featherweight/issues
+PrivacyUrl: https://dreamtheater484.github.io/featherweight/privacy/
+Author: Roy Clerx
+PackageName: Featherweight
+PackageUrl: https://github.com/dreamtheater484/featherweight
+License: MIT
+LicenseUrl: https://github.com/dreamtheater484/featherweight/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Roy Clerx
+ShortDescription: A light, fast office suite for Windows: PDFs, documents, spreadsheets and presentations. No account, no subscription, no telemetry.
+Description: |-
+  Featherweight opens PDFs, documents, spreadsheets and presentations instantly, and edits them: fill in and
+  sign forms, write and format documents, calculate in workbooks, build slide shows. It's small, starts fast and
+  uses little memory.
+  No account, no subscription, no telemetry; the only network access is the update check, which can be turned off.
+Moniker: featherweight
+Tags:
+- pdf
+- pdf-reader
+- office
+- documents
+- spreadsheets
+- presentations
+ReleaseNotesUrl: https://github.com/dreamtheater484/featherweight/releases/tag/v4.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0
