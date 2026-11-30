@@ -30,7 +30,9 @@
   source alone (src\, and tests\unit\, which only fw_tests.exe compiles), a check that runs no
   Featherweight.exe keeps its result when every binary it runs is byte-identical (build.shipped records
   the hashes), and fidelity.print keeps its result when a fixed sample printed again equals the kept
-  run's (Roy, 2026-11-26). A run on a tree with uncommitted changes is marked "dirty": it
+  run's (Roy, 2026-11-26), with a printed date or time allowed to differ (Roy, 2026-11-30). Sets whose
+  PDFs in -Out are no longer the kept run's are measured again in full, keeping the workbooks this
+  build already exported there. A run on a tree with uncommitted changes is marked "dirty": it
   counts for nothing, and its results aren't kept for reuse.
 
   Office (Word, Excel, PowerPoint): the open checks run in Roy's active session (at the console or
@@ -1341,10 +1343,235 @@ function Test-LongResultsHold([string]$from, [string]$id) {
 # through scripts\sheet-pages.ps1 unchanged, on a manifest of the sample), and each PDF is compared with
 # the kept run's PDF of the same workbook: the same bytes, or the same bytes but for the creation date
 # and the document ID, or else the same pdf-compare result against Excel's (the pages, the passing ones,
-# every page's scores). All equal: the kept result holds, and its detail names the sample. Any difference:
-# fidelity.print runs in full (Roy, 2026-11-26). It runs only in a call that would print (not -Quick,
-# fidelity.print selected but not named in -Checks, which always runs it in full), once this commit's
-# build.shipped has passed with the build that's there, and with the kept run's PDFs still in -Out.
+# every page's scores), or else the same pages and passing ones with PDFs that differ only in a printed
+# date or time (Test-PrintedDateTimeOnly; Roy, 2026-11-30). All equal: the kept result holds, and its
+# detail names the sample. Any difference: fidelity.print runs in full (Roy, 2026-11-26). A set whose
+# files in -Out aren't all the kept run's any more (a later full run stopped partway) isn't spot-checked:
+# it's measured again in full through sheet-pages.ps1 -Reuse, which keeps only the workbooks this build
+# exported there (the PDF and its comparison newer than Featherweight.exe, fwtool.exe and their
+# pdfium.dll, the comparison readable), and held against 4.0's as the check does (Roy, 2026-11-30: no
+# carry without evidence). It runs only in a call that would print (not -Quick, fidelity.print selected
+# but not named in -Checks, which always runs it in full), once this commit's build.shipped has passed
+# with the build that's there.
+#
+# Two PDFs of one workbook differ only in a printed date or time (a header or footer showing when it was
+# printed) when: every object is the same but for its stream's length, the creation date and the ID; a
+# page's content stream differs only in the strings its Tj and TJ show; fwtool lines finds the same lines
+# at the same places and sizes, whose text differs only in dates and times (digits with / . or - between,
+# or h:mm[:ss] [AM/PM]); and no page has more changed strings in its content than changed dates and times
+# in its text. A date in a cell (TODAY()) can bring a digit the page didn't use before, so an embedded
+# font's subset may differ too, but only by glyphs for date and time characters: the same font and
+# descriptor but for the subset tag, the same ToUnicode and /W for every glyph both subsets hold, every
+# glyph added or dropped mapping to a digit, / . - : space or A M P, and the same TrueType outline (glyf)
+# for every glyph id both hold (CIDToGIDMap Identity). Anything the parser doesn't follow (object
+# streams, a nested page tree, several content streams on a page, another filter or font kind) counts
+# as a difference.
+$dateTime = '\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp]\.?[Mm]\.?)?'
+$latin1 = [Text.Encoding]::GetEncoding(28591)
+function Read-PdfObjects([string]$path) {
+  $t = $latin1.GetString([IO.File]::ReadAllBytes($path))
+  $objs = [ordered]@{}; $at = 0; $re = [regex]'(\d+) (\d+) obj\b'
+  while (($m = $re.Match($t, $at)).Success) {
+    $from = $m.Index + $m.Length
+    $end = $t.IndexOf("endobj", $from, [StringComparison]::Ordinal); $st = $t.IndexOf("stream", $from, [StringComparison]::Ordinal)
+    if ($end -lt 0) { return $null }
+    $o = @{ dict = $null; data = $null }
+    if ($st -ge 0 -and $st -lt $end) {
+      $o.dict = $t.Substring($from, $st - $from)
+      $len = [regex]::Match($o.dict, '/Length\s+(\d+)\b(?!\s+\d+\s+R)')
+      if (-not $len.Success -or $o.dict -match '/ObjStm|/XRef') { return $null }
+      $d = $st + 6; if ($t[$d] -eq "`r") { $d++ }; if ($t[$d] -eq "`n") { $d++ }
+      $n = [int]$len.Groups[1].Value
+      if ($d + $n -gt $t.Length) { return $null }
+      $o.data = $t.Substring($d, $n)
+      $end = $t.IndexOf("endobj", $d + $n, [StringComparison]::Ordinal)
+      if ($end -lt 0) { return $null }
+    } else { $o.dict = $t.Substring($from, $end - $from) }
+    $objs["$($m.Groups[1].Value) $($m.Groups[2].Value)"] = $o
+    $at = $end + 6
+  }
+  $tr = [regex]::Match($t.Substring($at), '(?s)trailer\s*(<<.*?>>)\s*startxref')
+  if (-not $objs.Count -or -not $tr.Success) { return $null }
+  @{ objs = $objs; trailer = $tr.Groups[1].Value }
+}
+function Expand-Flate([string]$data) {
+  $b = $latin1.GetBytes($data)
+  $ds = [IO.Compression.DeflateStream]::new([IO.MemoryStream]::new($b, 2, $b.Length - 2), [IO.Compression.CompressionMode]::Decompress)
+  $out = [IO.MemoryStream]::new()
+  try { $ds.CopyTo($out) } finally { $ds.Dispose() }
+  $latin1.GetString($out.ToArray())
+}
+function Get-PdfLines([string]$path) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  try { @(& (Get-Fwtool) lines $path 2>$null | Select-Object -Skip 1) } finally { $ErrorActionPreference = $prev }
+}
+function Read-ToUnicode([string]$cmap) {
+  $m = @{}
+  $text = { param($h) -join @(for ($i = 0; $i -lt $h.Length; $i += 4) { [char][Convert]::ToInt32($h.Substring($i, [Math]::Min(4, $h.Length - $i)), 16) }) }
+  foreach ($blk in [regex]::Matches($cmap, '(?s)beginbfchar(.*?)endbfchar')) {
+    foreach ($p in [regex]::Matches($blk.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>')) { $m[[Convert]::ToInt32($p.Groups[1].Value, 16)] = & $text $p.Groups[2].Value }
+  }
+  foreach ($blk in [regex]::Matches($cmap, '(?s)beginbfrange(.*?)endbfrange')) {
+    if ($blk.Groups[1].Value -match '\[') { return $null }
+    foreach ($p in [regex]::Matches($blk.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]{4})>')) {
+      $lo = [Convert]::ToInt32($p.Groups[1].Value, 16); $u = [Convert]::ToInt32($p.Groups[3].Value, 16)
+      for ($c = $lo; $c -le [Convert]::ToInt32($p.Groups[2].Value, 16); $c++) { $m[$c] = [string][char]($u + $c - $lo) }
+    }
+  }
+  $m
+}
+# A dictionary's array value with its nested arrays (/W): its text and what's inside, or $null.
+function Get-PdfArray([string]$dict, [string]$name) {
+  $m = [regex]::Match($dict, [regex]::Escape($name) + '(?![A-Za-z])\s*\[')
+  if (-not $m.Success) { return $null }
+  $depth = 0
+  for ($i = $m.Index + $m.Length - 1; $i -lt $dict.Length; $i++) {
+    if ($dict[$i] -eq '[') { $depth++ } elseif ($dict[$i] -eq ']') { $depth--; if (-not $depth) { return @{ text = $dict.Substring($m.Index, $i + 1 - $m.Index); inner = $dict.Substring($m.Index + $m.Length, $i - $m.Index - $m.Length) } } }
+  }
+  $null
+}
+function Read-Widths([string]$inner) {
+  $tok = @([regex]::Matches($inner, '\[|\]|-?\d+(?:\.\d+)?') | ForEach-Object { $_.Value }); $m = @{}; $i = 0
+  while ($i -lt $tok.Count) {
+    $c = [int]$tok[$i]
+    if ($i + 1 -lt $tok.Count -and $tok[$i + 1] -eq '[') {
+      $i += 2; while ($i -lt $tok.Count -and $tok[$i] -ne ']') { $m[$c] = $tok[$i]; $c++; $i++ }; $i++
+    } elseif ($i + 2 -lt $tok.Count) {
+      for ($x = $c; $x -le [int]$tok[$i + 1]; $x++) { $m[$x] = $tok[$i + 2] }; $i += 3
+    } else { return $null }
+  }
+  $m
+}
+# A TrueType font's glyphs by id (base64 of each one's glyf bytes, "" for an empty one), or $null.
+function Get-Glyphs([byte[]]$f) {
+  if ($f.Length -lt 12) { return $null }
+  $tables = @{}
+  for ($i = 0; $i -lt (($f[4] -shl 8) -bor $f[5]); $i++) {
+    $r = 12 + 16 * $i; if ($r + 16 -gt $f.Length) { return $null }
+    $tables[[Text.Encoding]::ASCII.GetString($f, $r, 4)] = @{
+      off = ([long]$f[$r + 8] -shl 24) -bor ([long]$f[$r + 9] -shl 16) -bor ([long]$f[$r + 10] -shl 8) -bor $f[$r + 11]
+      len = ([long]$f[$r + 12] -shl 24) -bor ([long]$f[$r + 13] -shl 16) -bor ([long]$f[$r + 14] -shl 8) -bor $f[$r + 15] }
+  }
+  $head = $tables["head"]; $loca = $tables["loca"]; $glyf = $tables["glyf"]
+  if (-not $head -or -not $loca -or -not $glyf -or $loca.off + $loca.len -gt $f.Length -or $glyf.off + $glyf.len -gt $f.Length) { return $null }
+  $long = ((($f[$head.off + 50] -shl 8) -bor $f[$head.off + 51]) -eq 1)
+  $count = if ($long) { [int]($loca.len / 4) - 1 } else { [int]($loca.len / 2) - 1 }
+  $at = { param($g) $o = $loca.off + $g * $(if ($long) { 4 } else { 2 })
+    if ($long) { ([long]$f[$o] -shl 24) -bor ([long]$f[$o + 1] -shl 16) -bor ([long]$f[$o + 2] -shl 8) -bor $f[$o + 3] } else { 2 * ((([long]$f[$o]) -shl 8) -bor $f[$o + 1]) } }
+  $glyphs = New-Object 'string[]' ([Math]::Max(0, $count))
+  $s = & $at 0
+  for ($g = 0; $g -lt $count; $g++) {
+    $e = & $at ($g + 1)
+    if ($e -lt $s -or $glyf.off + $e -gt $f.Length) { return $null }
+    $glyphs[$g] = if ($e -gt $s) { [Convert]::ToBase64String($f, [int]($glyf.off + $s), [int]($e - $s)) } else { "" }
+    $s = $e
+  }
+  , $glyphs
+}
+# The objects of one embedded font: the Type0 font, its CIDFontType2 (CIDToGIDMap Identity), the
+# descriptor, the ToUnicode stream and the FontFile2 stream; $null for any other kind.
+function Get-FontGroup($pdf, [string]$k) {
+  $ref = { param($d, $name) $m = [regex]::Match($d, [regex]::Escape($name) + '\s*\[?\s*(\d+)\s+(\d+)\s+R'); if ($m.Success) { "$($m.Groups[1].Value) $($m.Groups[2].Value)" } }
+  $f = $pdf.objs[$k].dict
+  $tu = & $ref $f "/ToUnicode"; $ck = & $ref $f "/DescendantFonts"
+  $c = if ($ck) { $pdf.objs[$ck] }
+  if (-not $tu -or -not $c -or $c.dict -notmatch '/Subtype\s*/CIDFontType2(?![A-Za-z0-9])' -or $c.dict -notmatch '/CIDToGIDMap\s*/Identity(?![A-Za-z])') { return $null }
+  $dk = & $ref $c.dict "/FontDescriptor"; $d = if ($dk) { $pdf.objs[$dk] }
+  $ff = if ($d) { & $ref $d.dict "/FontFile2" }
+  if (-not $ff -or -not $pdf.objs[$tu] -or -not $pdf.objs[$ff]) { return $null }
+  @{ font = $k; cid = $ck; desc = $dk; toUnicode = $tu; file = $ff; keys = @($k, $ck, $dk, $tu, $ff) }
+}
+function Test-FontDatesOnly($a, $b, $g) {
+  $tag = { param($s) $s -replace '/[A-Z]{6}\+', '/TAG+' -replace '/Length1?\s+\d+', '/Length' }
+  foreach ($k in $g.font, $g.desc) { if ((& $tag $a.objs[$k].dict) -cne (& $tag $b.objs[$k].dict)) { return $false } }
+  $wa = Get-PdfArray $a.objs[$g.cid].dict "/W"; $wb = Get-PdfArray $b.objs[$g.cid].dict "/W"
+  if (-not $wa -or -not $wb -or (& $tag $a.objs[$g.cid].dict.Replace($wa.text, "/W")) -cne (& $tag $b.objs[$g.cid].dict.Replace($wb.text, "/W"))) { return $false }
+  foreach ($k in $g.toUnicode, $g.file) {
+    $da = $a.objs[$k].dict
+    if ((& $tag $da) -cne (& $tag $b.objs[$k].dict) -or $da -notmatch '/Filter\s*/FlateDecode\s*(?:/|>>)' -or $da -match '/DecodeParms') { return $false }
+  }
+  try {
+    $ua = Read-ToUnicode (Expand-Flate $a.objs[$g.toUnicode].data); $ub = Read-ToUnicode (Expand-Flate $b.objs[$g.toUnicode].data)
+    $fa = Get-Glyphs $latin1.GetBytes((Expand-Flate $a.objs[$g.file].data)); $fb = Get-Glyphs $latin1.GetBytes((Expand-Flate $b.objs[$g.file].data))
+    $ma = Read-Widths $wa.inner; $mb = Read-Widths $wb.inner
+  } catch { return $false }
+  if ($null -eq $ua -or $null -eq $ub -or $null -eq $fa -or $null -eq $fb -or $null -eq $ma -or $null -eq $mb) { return $false }
+  # The glyphs only one subset holds must all be date and time characters.
+  $added = @{}
+  foreach ($c in $ua.Keys) { if ($ub.ContainsKey($c)) { if ($ua[$c] -cne $ub[$c]) { return $false } } else { $added[$c] = $ua[$c] } }
+  foreach ($c in $ub.Keys) { if (-not $ua.ContainsKey($c)) { $added[$c] = $ub[$c] } }
+  foreach ($c in $added.Keys) { if ($added[$c] -cnotmatch '^[0-9/.:\- AMPamp]$') { return $false } }
+  foreach ($c in $ma.Keys) { if ($mb.ContainsKey($c)) { if ($ma[$c] -ne $mb[$c]) { return $false } } elseif (-not $added.ContainsKey($c)) { return $false } }
+  foreach ($c in $mb.Keys) { if (-not $ma.ContainsKey($c) -and -not $added.ContainsKey($c)) { return $false } }
+  for ($gid = 0; $gid -lt [Math]::Max($fa.Count, $fb.Count); $gid++) {
+    $x = if ($gid -lt $fa.Count) { $fa[$gid] } else { "" }; $y = if ($gid -lt $fb.Count) { $fb[$gid] } else { "" }
+    if ($x -ceq $y) { continue }
+    if ($x -and $y) { return $false }
+    if (-not $added.ContainsKey($gid)) { return $false }
+  }
+  $true
+}
+function Test-PrintedDateTimeOnly([string]$pa, [string]$pb) {
+  $a = Read-PdfObjects $pa; $b = Read-PdfObjects $pb
+  if (-not $a -or -not $b -or (@($a.objs.Keys) -join ",") -cne (@($b.objs.Keys) -join ",")) { return $false }
+  $blank = { param($s) $s -replace '/Length\s+\d+', '/Length' -replace '(/(?:CreationDate|ModDate)\s*)\([^)]*\)', '$1()' -replace '/ID\s*\[[^\]]*\]', '/ID[]' }
+  if ((& $blank $a.trailer) -cne (& $blank $b.trailer)) { return $false }
+  # The pages in order (one /Pages with every page in its /Kids, as the app writes them), each with one content stream.
+  $trees = @($a.objs.Keys | Where-Object { $a.objs[$_].dict -match '/Type\s*/Pages(?![A-Za-z])' })
+  $kids = if ($trees.Count -eq 1) { [regex]::Match($a.objs[$trees[0]].dict, '/Kids\s*\[([^\]]*)\]') }
+  if (-not $kids -or -not $kids.Success) { return $false }
+  $contents = @()
+  foreach ($r in [regex]::Matches($kids.Groups[1].Value, '(\d+)\s+(\d+)\s+R')) {
+    $p = $a.objs["$($r.Groups[1].Value) $($r.Groups[2].Value)"]
+    if (-not $p -or $p.dict -notmatch '/Type\s*/Page(?![A-Za-z])' -or $p.dict -notmatch '/Contents\s*(\d+)\s+(\d+)\s+R') { return $false }
+    $contents += "$($Matches[1]) $($Matches[2])"
+  }
+  $shows = '\[[^\]]*\]\s*TJ|(?:<[0-9A-Fa-f\s]*>|\((?:\\.|[^\\)])*\))\s*Tj'
+  $ops = @(0) * $contents.Count; $other = @()
+  foreach ($k in $a.objs.Keys) {
+    $x = $a.objs[$k]; $y = $b.objs[$k]
+    $page = [array]::IndexOf($contents, $k)
+    if ($page -lt 0) { if ((& $blank $x.dict) -cne (& $blank $y.dict) -or $x.data -cne $y.data) { $other += $k }; continue }
+    if ((& $blank $x.dict) -cne (& $blank $y.dict)) { return $false }
+    if ($x.data -ceq $y.data) { continue }
+    if ($null -eq $x.data -or $null -eq $y.data -or $x.dict -notmatch '/Filter\s*/FlateDecode\s*(?:/|>>)' -or $x.dict -match '/DecodeParms') { return $false }
+    try { $la = (Expand-Flate $x.data) -split "`n"; $lb = (Expand-Flate $y.data) -split "`n" } catch { return $false }
+    if ($la.Count -ne $lb.Count) { return $false }
+    for ($i = 0; $i -lt $la.Count; $i++) {
+      if ($la[$i] -ceq $lb[$i]) { continue }
+      # Only the strings shown may differ: the line is the same with them taken out.
+      if ([regex]::Replace($la[$i], $shows, "S") -cne [regex]::Replace($lb[$i], $shows, "S")) { return $false }
+      $sa = [regex]::Matches($la[$i], $shows); $sb = [regex]::Matches($lb[$i], $shows)
+      for ($j = 0; $j -lt $sa.Count; $j++) { if ($sa[$j].Value -cne $sb[$j].Value) { $ops[$page]++ } }
+    }
+  }
+  # Any other object that differs must belong to a font whose subset changed with the dates.
+  foreach ($k in @($a.objs.Keys)) {
+    if (-not $other.Count) { break }
+    if ($a.objs[$k].dict -notmatch '/Subtype\s*/Type0(?![A-Za-z0-9])') { continue }
+    $g = Get-FontGroup $a $k
+    if (-not $g -or -not @($g.keys | Where-Object { $_ -in $other }).Count) { continue }
+    if ("$((Get-FontGroup $b $k).keys)" -cne "$($g.keys)" -or -not (Test-FontDatesOnly $a $b $g)) { return $false }
+    $other = @($other | Where-Object { $_ -notin $g.keys })
+  }
+  if ($other.Count) { return $false }
+  $ta = Get-PdfLines $pa; $tb = Get-PdfLines $pb
+  if (-not $ta.Count -or $ta.Count -ne $tb.Count) { return $false }
+  $dates = @(0) * $contents.Count; $page = -1
+  $line = '^(\s*\S+\s+x\s+\S+\s+y\s+\S+)\s+w\s+\S+\s+(\S+ pt)  (.*)$'
+  for ($i = 0; $i -lt $ta.Count; $i++) {
+    if ($ta[$i] -match '^Page (\d+)\b') { $page = [int]$Matches[1] - 1 }
+    if ($ta[$i] -ceq $tb[$i]) { continue }
+    $ma = [regex]::Match($ta[$i], $line); $mb = [regex]::Match($tb[$i], $line)
+    if (-not $ma.Success -or -not $mb.Success -or $ma.Groups[1].Value -cne $mb.Groups[1].Value -or $ma.Groups[2].Value -cne $mb.Groups[2].Value) { return $false }
+    if ($page -lt 0 -or $page -ge $dates.Count) { return $false }
+    $da = [regex]::Matches($ma.Groups[3].Value, $dateTime); $db = [regex]::Matches($mb.Groups[3].Value, $dateTime)
+    if ($da.Count -ne $db.Count -or [regex]::Replace($ma.Groups[3].Value, $dateTime, "#") -cne [regex]::Replace($mb.Groups[3].Value, $dateTime, "#")) { return $false }
+    for ($j = 0; $j -lt $da.Count; $j++) { if ($da[$j].Value -cne $db[$j].Value) { $dates[$page]++ } }
+  }
+  for ($p = 0; $p -lt $ops.Count; $p++) { if ($ops[$p] -gt $dates[$p]) { return $false } }
+  $true
+}
 $spotEvery = 14
 function Invoke-PrintSpot {
   $id = "fidelity.print"
@@ -1372,12 +1599,17 @@ function Invoke-PrintSpot {
     [Text.RegularExpressions.MatchEvaluator]{ param($m) if ($m.Groups[1].Success) { $m.Groups[1].Value + ('0' * $m.Groups[2].Length) } else { $m.Groups[3].Value + ('0' * $m.Groups[4].Length) } }) }
   $sig = { param($c) if ($c) { "$($c.referencePages)|$($c.oursPages)|$($c.passing)|" + (@($c.pages | ForEach-Object { "$($_.page):$($_.ssim):$($_.inkSsim):$($_.ok)" }) -join ",") } }
   Say "   a spot check against the run kept on $($from.Substring(0, 12)): every ${spotEvery}th workbook by name in each set"
-  $rows = @(); $t0 = Get-Date
+  $rows = @(); $t0 = Get-Date; $again = @()
   foreach ($set in $sets) {
     $keptDir = Join-Path $script:outDir "pr-$($set.key)"
     $ks = Join-Path $keptDir "summary.json"
     $w = if (Test-Path $ks) { (Get-Item $ks).LastWriteTime } else { $null }
-    if (-not $w -or $w -lt $since -or $w -gt $until) { Say "   spot check: $($set.key)'s PDFs in -Out aren't the kept run's; fidelity.print runs in full"; return $null }
+    # The kept run's files only: its summary, and nothing in its folder written after the run.
+    $later = @(Get-ChildItem (Join-Path $keptDir "pdf") -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $until })
+    if (-not $w -or $w -lt $since -or $w -gt $until -or $later.Count) {
+      Say "   spot check: $($set.key)'s files in -Out aren't all the kept run's$(if ($later.Count) { " ($($later.Count) written since)" }); the set is measured again in full"
+      $again += $set; continue
+    }
     $keptRows = @{}; foreach ($r in @((Read-Json $ks).files)) { $keptRows[$r.source] = $r }
     $folders = @($set.folders -split ',')
     $man = Get-Content (Join-Path $set.ref "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1406,7 +1638,8 @@ function Invoke-PrintSpot {
         elseif ((& $mask $pa) -eq (& $mask $pb)) { "bytes but the date and ID" }
         else {
           $ca = Read-Json (Join-Path $o "out\pdf\$name.compare.json"); $cb = Read-Json (Join-Path $keptDir "pdf\$name.compare.json")
-          if ($ca -and $cb -and (& $sig $ca) -eq (& $sig $cb)) { "score" } else { "differs: $(if ($ca) { "$($ca.passing) of $($ca.referencePages) pages" } else { 'no comparison' }) now, $(if ($cb) { "$($cb.passing) of $($cb.referencePages)" } else { 'none' }) kept" }
+          if ($ca -and $cb -and (& $sig $ca) -eq (& $sig $cb)) { "score" }
+          elseif ($ca -and $cb -and "$($ca.referencePages)|$($ca.oursPages)|$($ca.passing)" -eq "$($cb.referencePages)|$($cb.oursPages)|$($cb.passing)" -and (Test-PrintedDateTimeOnly $pa $pb)) { "a printed date or time" } else { "differs: $(if ($ca) { "$($ca.passing) of $($ca.referencePages) pages" } else { 'no comparison' }) now, $(if ($cb) { "$($cb.passing) of $($cb.referencePages)" } else { 'none' }) kept" }
         }
       $rows += [pscustomobject]@{ set = $set.key; source = $e.source; how = $how }
     }
@@ -1417,14 +1650,54 @@ function Invoke-PrintSpot {
   $spot = [ordered]@{ every = $spotEvery; workbooks = $rows.Count; sets = $perSet; equal = $rows.Count - $diff.Count; how = $byHow
                       seconds = [math]::Round(((Get-Date) - $t0).TotalSeconds); on = $script:head; against = $from; list = Join-Path $script:outDir "print-spot\sample.json" }
   Write-Json (Join-Path $script:outDir "print-spot\sample.json") ([ordered]@{ spot = $spot; rows = $rows })
-  if ($diff.Count -or -not $rows.Count) { Say "   spot check: $($diff.Count) of $($rows.Count) differ$(if ($diff.Count) { " (first: $($diff[0].source): $($diff[0].how))" }); fidelity.print runs in full"; return $null }
+  if ($diff.Count) { Say "   spot check: $($diff.Count) of $($rows.Count) differ (first: $($diff[0].source): $($diff[0].how)); fidelity.print runs in full"; return $null }
   $res = [ordered]@{}; foreach ($p in $k.PSObject.Properties) { $res[$p.Name] = $p.Value }
   $nums = [ordered]@{}; foreach ($p in $k.numbers.PSObject.Properties) { $nums[$p.Name] = $p.Value }
-  foreach ($p in $spot.Keys) { $nums["spot" + $p.Substring(0, 1).ToUpperInvariant() + $p.Substring(1)] = $spot[$p] }
+  if ($rows.Count) { foreach ($p in $spot.Keys) { $nums["spot" + $p.Substring(0, 1).ToUpperInvariant() + $p.Substring(1)] = $spot[$p] } }
+  $spotText = "a spot check on $($script:head.Substring(0, 12)) printed every ${spotEvery}th workbook by name in $(if ($again.Count) { 'those sets' } else { 'each set' }) again ($($rows.Count): $perSet), all equal to the run kept on $($from.Substring(0, 12)) ($byHow)"
+  if (-not $again.Count) {
+    $res.numbers = $nums
+    $res.detail = "$($k.detail); $spotText"
+    if (-not $dirty) { $rd = Join-Path $script:outDir "results\$($script:head)"; New-Item -ItemType Directory -Force $rd | Out-Null; Write-Json (Join-Path $rd "$id.json") $res }
+    Say "   spot check: $($rows.Count) of $($rows.Count) equal ($byHow); fidelity.print's kept result holds"
+    return [pscustomobject]$res
+  }
+  # The sets measured again: what this build exported in -Out is kept (sheet-pages.ps1 -Reuse), the rest
+  # is removed and exported now; then each set is held against 4.0's as the check does.
+  if ((Get-FileHash (Get-Fwtool) -Algorithm SHA256).Hash -ne "$($bs.numbers.fwtoolSha256)") { Say "   fwtool isn't the build build.shipped hashed; fidelity.print runs in full"; return $null }
+  $cut = (@((Get-Exe), (Get-Fwtool)) | ForEach-Object { $_; Join-Path (Split-Path -Parent $_) "pdfium.dll" } | Where-Object { Test-Path $_ } |
+    ForEach-Object { (Get-Item $_).LastWriteTime } | Measure-Object -Maximum).Maximum
+  $bad = @(); $done = @()
+  foreach ($set in $again) {
+    $o = Join-Path $script:outDir "pr-$($set.key)"; $kept = 0
+    foreach ($p in @(Get-ChildItem (Join-Path $o "pdf") -File -Filter *.pdf -ErrorAction SilentlyContinue)) {
+      $j = $p.FullName -replace '\.pdf$', '.compare.json'; $c = $null
+      if ((Test-Path -LiteralPath $j) -and $p.LastWriteTime -gt $cut -and (Get-Item -LiteralPath $j).LastWriteTime -ge $p.LastWriteTime) { try { $c = Read-Json $j } catch { $c = $null } }
+      if ($c -and $null -ne $c.oursPages) { $kept++ } else { Remove-Item -LiteralPath $p.FullName; if (Test-Path -LiteralPath $j) { Remove-Item -LiteralPath $j } }
+    }
+    Say "   fidelity.print: $($set.key) measured again in full, keeping the $kept workbooks this build exported there"
+    $t1 = Get-Date
+    [void](Invoke-Script $id "scripts\sheet-pages.ps1" @("-Reference", $set.ref, "-Folders", $set.folders, "-Featherweight", (Get-Exe), "-Fwtool", (Get-Fwtool), "-Out", $o, "-MinPages", "0", "-Reuse"))
+    $sf = Join-Path $o "summary.json"
+    $s = if ((Test-Path $sf) -and (Get-Item $sf).LastWriteTime -ge $t1) { Read-Json $sf }
+    if (-not $s) { $bad += "$($set.key): no summary"; continue }
+    $old = @($s.files | Where-Object { $p = Join-Path $o "pdf\$($_.source -replace '[\\/:]', '_').pdf"; (Test-Path -LiteralPath $p) -and (Get-Item -LiteralPath $p).LastWriteTime -lt $t1 }).Count
+    $done += "$($set.key) ($(@($s.files).Count) workbooks: $old kept, $(@($s.files).Count - $old) exported now)"
+    $pages = (@($s.files) | Measure-Object pages -Sum).Sum; $passing = (@($s.files) | Measure-Object passing -Sum).Sum
+    $base = $baselines[$set.key]
+    $nums[$set.key] = "$passing of $pages$(if ($base) { "; 4.0: $($base.passing) of $($base.pages)" } else { '; 4.0: not measured yet' })"
+    if (-not $base) { $bad += "$($set.key): no 4.0 baseline"; continue }
+    if ($pages -eq $base.pages) { if ($passing -lt $base.passing) { $bad += $set.key } }
+    elseif (($passing / [math]::Max(1, $pages)) -lt ($base.passing / [math]::Max(1, $base.pages))) { $bad += $set.key }
+  }
+  $nums.measuredAgain = $done -join "; "
   $res.numbers = $nums
-  $res.detail = "$($k.detail); a spot check on $($script:head.Substring(0, 12)) printed every ${spotEvery}th workbook by name in each set again ($($rows.Count): $perSet), all equal to the run kept on $($from.Substring(0, 12)) ($byHow)"
+  $res.status = if ($bad.Count) { "failed" } else { "passed" }
+  $res.commit = $script:head; $res.dirty = $dirty; $res.measured = (Get-Date).ToString("s"); $res.seconds = [math]::Round(((Get-Date) - $t0).TotalSeconds)
+  $keptSets = @($sets | Where-Object { $_ -notin $again } | ForEach-Object { $_.key }) -join ", "
+  $res.detail = "$(if ($bad.Count) { "lower than 4.0's, or not measured: $($bad -join ', ')" } else { "no lower than 4.0's" }); measured on this build: $($done -join ', ')$(if ($rows.Count) { "; $keptSets as measured on $($from.Substring(0, 12)), by $spotText" })"
   if (-not $dirty) { $rd = Join-Path $script:outDir "results\$($script:head)"; New-Item -ItemType Directory -Force $rd | Out-Null; Write-Json (Join-Path $rd "$id.json") $res }
-  Say "   spot check: $($rows.Count) of $($rows.Count) equal ($byHow); fidelity.print's kept result holds"
+  Say "   fidelity.print: $($res.status): $($res.detail)"
   [pscustomobject]$res
 }
 # The report's reason a kept result still holds.
