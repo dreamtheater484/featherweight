@@ -772,3 +772,10 @@ Check next to PowerPoint 2021, on copies. Decks: the hand-made ones in `D:\Docum
     - the deck torture (P3's row above, which includes P2's edits): 0 failures, 0 new validator errors, 0 PowerPoint repairs; saved without edits, 0 repairs and 2,741 of 2,741 slides at SSIM ≥ 0.99;
     - `scripts\build-deck.ps1`: fwtool check and the validator clean, PowerPoint opens it without a repair, 10 of 10 slides at SSIM ≥ 0.95 (slide 5, the chart, 0.961);
     - `fuzz_pptx` with edits 60 s and replayed over the 146 real-world `.pptx` decks: no findings, and none open in `tests\fuzz\fuzz_pptx.cpp`.
+
+## Refinement (F1)
+
+*Release 4.1, 2026-11-30: no manual check (decision 29). F1's automated gate (`scripts\f1-gate.ps1`) ran in its place
+on the release's commit `ae251c35` and said Publishable: 38 checks passed, 0 failed, and 9 wait for Roy's own steps
+(code signing, the Store, the package managers, the scan services, Coverity and a licensed Acrobat). Its report,
+`gate-4.1.md`, is attached to the release.*
